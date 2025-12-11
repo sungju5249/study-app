@@ -1,30 +1,56 @@
 // src/lib/api.ts
-import type { Exam, SessionLog, StudyTask } from '../types';
+import { useAppStore } from '../store';
 
 export const API_BASE =
     import.meta.env.VITE_API_BASE || 'http://localhost:5000';
 
-async function handleJson<T>(res: Response): Promise<T> {
-    if (!res.ok) {
-        let msg = `HTTP ${res.status}`;
-        try {
-            const data = await res.json();
-            if (data && (data as any).message) {
-                msg = (data as any).message;
-            }
-        } catch {
-            // ignore
-        }
-        throw new Error(msg);
+async function handleJson(res: Response) {
+    const text = await res.text();
+    let data: any = null;
+    try {
+        data = text ? JSON.parse(text) : null;
+    } catch {
+        // ignore
     }
-    return res.json() as Promise<T>;
+
+    if (!res.ok) {
+        const message =
+            (data && (data.message || data.error)) ||
+            `HTTP ${res.status} ${res.statusText}`;
+        throw new Error(message);
+    }
+    return data;
 }
 
-// ===== Exams =====
+/**
+ * 모든 API 요청에서
+ * - JSON 헤더 세팅
+ * - 현재 로그인된 userId를 X-User-Id 로 전송
+ */
+async function apiFetch(path: string, options: RequestInit = {}) {
+    const state = useAppStore.getState();
+    const userId = state.currentUser?.id ?? null;
 
-export async function apiFetchExams(): Promise<Exam[]> {
-    const res = await fetch(`${API_BASE}/api/exams`);
-    return handleJson<Exam[]>(res);
+    const mergedHeaders: HeadersInit = {
+        'Content-Type': 'application/json',
+        ...(options.headers || {}),
+    };
+
+    if (userId) {
+        (mergedHeaders as any)['X-User-Id'] = userId;
+    }
+
+    const res = await fetch(`${API_BASE}${path}`, {
+        ...options,
+        headers: mergedHeaders,
+    });
+    return handleJson(res);
+}
+
+// ---------------- Exams ----------------
+
+export async function apiFetchExams() {
+    return apiFetch('/api/exams');
 }
 
 export async function apiCreateExam(payload: {
@@ -32,41 +58,37 @@ export async function apiCreateExam(payload: {
     date: string;
     targetHours: number;
     tags?: string[];
-}): Promise<Exam> {
-    const res = await fetch(`${API_BASE}/api/exams`, {
+}) {
+    return apiFetch('/api/exams', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
     });
-    const data = await handleJson<{ ok: boolean; exam: Exam }>(res);
-    return data.exam;
 }
 
 export async function apiUpdateExam(
     id: string,
-    patch: Partial<Pick<Exam, 'title' | 'date' | 'targetHours' | 'tags'>>
-): Promise<Exam> {
-    const res = await fetch(`${API_BASE}/api/exams/${id}`, {
+    payload: {
+        title?: string;
+        date?: string;
+        targetHours?: number;
+        tags?: string[];
+    },
+) {
+    return apiFetch(`/api/exams/${id}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(patch),
+        body: JSON.stringify(payload),
     });
-    const data = await handleJson<{ ok: boolean; exam: Exam }>(res);
-    return data.exam;
 }
 
-export async function apiDeleteExam(id: string): Promise<void> {
-    const res = await fetch(`${API_BASE}/api/exams/${id}`, {
-        method: 'DELETE',
-    });
-    await handleJson<{ ok: boolean }>(res);
+export async function apiDeleteExam(id: string) {
+    return apiFetch(`/api/exams/${id}`, { method: 'DELETE' });
 }
 
-// ===== Tasks =====
+// ---------------- Tasks ----------------
 
-export async function apiFetchTasks(): Promise<StudyTask[]> {
-    const res = await fetch(`${API_BASE}/api/tasks`);
-    return handleJson<StudyTask[]>(res);
+export async function apiFetchTasks(params?: { examId?: string }) {
+    const query = params?.examId ? `?examId=${encodeURIComponent(params.examId)}` : '';
+    return apiFetch(`/api/tasks${query}`);
 }
 
 export async function apiCreateTask(payload: {
@@ -75,61 +97,51 @@ export async function apiCreateTask(payload: {
     estHours?: number;
     due?: string;
     status?: string;
-}): Promise<StudyTask> {
-    const res = await fetch(`${API_BASE}/api/tasks`, {
+}) {
+    return apiFetch('/api/tasks', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
     });
-    const data = await handleJson<{ ok: boolean; task: StudyTask }>(res);
-    return data.task;
 }
 
 export async function apiUpdateTask(
     id: string,
-    patch: Partial<Pick<StudyTask, 'title' | 'estHours' | 'due' | 'status'>>
-): Promise<StudyTask> {
-    const res = await fetch(`${API_BASE}/api/tasks/${id}`, {
+    payload: {
+        title?: string;
+        estHours?: number;
+        due?: string;
+        status?: string;
+    },
+) {
+    return apiFetch(`/api/tasks/${id}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(patch),
+        body: JSON.stringify(payload),
     });
-    const data = await handleJson<{ ok: boolean; task: StudyTask }>(res);
-    return data.task;
 }
 
-export async function apiDeleteTask(id: string): Promise<void> {
-    const res = await fetch(`${API_BASE}/api/tasks/${id}`, {
-        method: 'DELETE',
-    });
-    await handleJson<{ ok: boolean }>(res);
+export async function apiDeleteTask(id: string) {
+    return apiFetch(`/api/tasks/${id}`, { method: 'DELETE' });
 }
 
-// ===== Logs =====
+// ---------------- Logs ----------------
 
-export async function apiFetchLogs(): Promise<SessionLog[]> {
-    const res = await fetch(`${API_BASE}/api/logs`);
-    return handleJson<SessionLog[]>(res);
+export async function apiFetchLogs(params?: { examId?: string }) {
+    const query = params?.examId ? `?examId=${encodeURIComponent(params.examId)}` : '';
+    return apiFetch(`/api/logs${query}`);
 }
 
 export async function apiCreateLog(payload: {
     examId: string;
-    date: string;
+    date?: string;
     minutes: number;
     note?: string;
-}): Promise<SessionLog> {
-    const res = await fetch(`${API_BASE}/api/logs`, {
+}) {
+    return apiFetch('/api/logs', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
     });
-    const data = await handleJson<{ ok: boolean; log: SessionLog }>(res);
-    return data.log;
 }
 
-export async function apiDeleteLog(id: string): Promise<void> {
-    const res = await fetch(`${API_BASE}/api/logs/${id}`, {
-        method: 'DELETE',
-    });
-    await handleJson<{ ok: boolean }>(res);
+export async function apiDeleteLog(id: string) {
+    return apiFetch(`/api/logs/${id}`, { method: 'DELETE' });
 }

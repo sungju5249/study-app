@@ -1,230 +1,301 @@
 // src/pages/Logs.tsx
-import { useEffect, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 import { useAppStore } from '../store';
-import { todayStr } from '../lib/date';
+import type { Exam, SessionLog } from '../types';
 import { apiFetchLogs, apiCreateLog, apiDeleteLog } from '../lib/api';
+import { todayStr } from '../lib/date';
 
 export default function LogsPage() {
-    const { exams, logs, setLogs, currentExamId } = useAppStore();
-    const examId = currentExamId ?? exams[0]?.id;
+    const currentUser = useAppStore((s) => s.currentUser);
 
-    const [date, setDate] = useState(todayStr());
-    const [minutes, setMinutes] = useState(60);
-    const [note, setNote] = useState('');
+    const exams = useAppStore((s) => s.exams);
+    const currentExamId = useAppStore((s) => s.currentExamId);
+    const logs = useAppStore((s) => s.logs);
+    const setLogs = useAppStore((s) => s.setLogs);
+    const addLogStore = useAppStore((s) => s.addLog);
+    const removeLogStore = useAppStore((s) => s.removeLog);
 
     const [loading, setLoading] = useState(false);
-    const [saving, setSaving] = useState(false);
-    const [syncError, setSyncError] = useState<string | null>(null);
+    const [error, setError] = useState<string | null>(null);
 
+    const [date, setDate] = useState(todayStr());
+    const [minutes, setMinutes] = useState<number>(60);
+    const [note, setNote] = useState('');
+
+    const currentExam: Exam | undefined = exams.find((e) => e.id === currentExamId);
+
+    // 로그인 + 선택된 시험 기준으로 Logs 로딩
     useEffect(() => {
-        const run = async () => {
-            setLoading(true);
-            setSyncError(null);
-            try {
-                const serverLogs = await apiFetchLogs();
-                setLogs(serverLogs);
-            } catch (err: any) {
+        if (!currentUser) return;
+        setLoading(true);
+        setError(null);
+        apiFetchLogs(
+            currentExamId ? { examId: currentExamId } : undefined,
+        )
+            .then((items: SessionLog[]) => {
+                setLogs(items);
+            })
+            .catch((err: any) => {
                 console.error(err);
-                setSyncError(err?.message ?? String(err));
-            } finally {
-                setLoading(false);
-            }
-        };
-        run();
-    }, [setLogs]);
+                setError(err?.message ?? '공부 기록을 불러오는 중 오류가 발생했습니다.');
+            })
+            .finally(() => setLoading(false));
+    }, [currentUser, currentExamId, setLogs]);
 
-    const logsForExam = useMemo(
-        () => (examId ? logs.filter((l) => l.examId === examId) : logs),
-        [logs, examId]
-    );
+    if (!currentUser) {
+        return (
+            <div style={{ padding: 16 }}>
+                <h2>Logs</h2>
+                <p style={{ fontSize: 14, color: '#6b7280' }}>
+                    공부 기록(Logs)은 로그인 후에 사용할 수 있습니다.
+                    상단 메뉴에서 <b>Login</b> 페이지로 이동해 먼저 로그인해 주세요.
+                </p>
+            </div>
+        );
+    }
 
-    const totalHours = useMemo(
-        () =>
-            Number(
-                (logsForExam.reduce((a, b) => a + b.minutes, 0) / 60).toFixed(1)
-            ),
-        [logsForExam]
-    );
-
-    const onAdd = async () => {
-        if (!examId) {
-            alert('먼저 Exams에서 시험을 추가하고, 상단에서 시험을 선택하세요.');
+    const onSubmit = async (e: FormEvent) => {
+        e.preventDefault();
+        if (!currentExamId) {
+            alert('먼저 Exams 페이지에서 시험을 선택해 주세요.');
             return;
         }
-        if (minutes <= 0) {
-            alert('분(minute)은 1 이상이어야 합니다.');
+        if (!minutes || minutes <= 0) {
+            alert('학습 시간을 1분 이상으로 입력해 주세요.');
             return;
         }
-
-        setSaving(true);
-        setSyncError(null);
         try {
-            const created = await apiCreateLog({
-                examId,
+            const created: SessionLog = await apiCreateLog({
+                examId: currentExamId,
                 date,
                 minutes,
                 note: note.trim() || undefined,
             });
-            setLogs([...logs, created]);
+            addLogStore({
+                examId: created.examId,
+                date: created.date,
+                minutes: created.minutes,
+                note: created.note,
+            });
+            setMinutes(60);
             setNote('');
         } catch (err: any) {
             console.error(err);
-            alert('로그 저장 중 오류가 발생했습니다: ' + (err?.message ?? String(err)));
-            setSyncError(err?.message ?? String(err));
-        } finally {
-            setSaving(false);
+            alert(err?.message ?? '공부 기록을 저장하는 중 오류가 발생했습니다.');
         }
     };
 
-    const onDelete = async (id: string) => {
+    const onDelete = async (log: SessionLog) => {
+        if (!window.confirm('이 공부 기록을 삭제하시겠습니까?')) return;
         try {
-            await apiDeleteLog(id);
-            setLogs(logs.filter((l) => (l.id === undefined ? true : l.id !== id)));
+            await apiDeleteLog(log.id);
+            removeLogStore(log.id);
         } catch (err: any) {
             console.error(err);
-            alert('삭제 중 오류가 발생했습니다: ' + (err?.message ?? String(err)));
+            alert(err?.message ?? '공부 기록을 삭제하는 중 오류가 발생했습니다.');
         }
     };
-
-    if (!examId && exams.length === 0) {
-        return <div>먼저 Exams에서 시험을 추가한 뒤, 상단에서 시험을 선택하세요.</div>;
-    }
 
     return (
         <div style={{ display: 'grid', gap: 16 }}>
             <h2>Logs</h2>
 
-            {loading && (
-                <div style={{ fontSize: 13, color: '#6b7280' }}>
-                    서버에서 로그를 불러오는 중입니다...
-                </div>
-            )}
-            {syncError && (
-                <div style={{ fontSize: 13, color: '#b91c1c' }}>
-                    서버 동기화 에러: {syncError}
-                </div>
-            )}
-
             <section
                 style={{
-                    display: 'grid',
-                    gap: 8,
-                    padding: 16,
                     background: '#ffffff',
                     borderRadius: 12,
                     border: '1px solid #e5e7eb',
+                    padding: 16,
                     boxShadow: '0 4px 12px rgba(15,23,42,0.04)',
                 }}
             >
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <input
-                        type="date"
-                        value={date}
-                        onChange={(e) => setDate(e.target.value)}
-                        style={{
-                            padding: '8px 10px',
-                            borderRadius: 8,
-                            border: '1px solid #d1d5db',
-                            fontSize: 13,
-                        }}
-                    />
-                    <input
-                        type="number"
-                        min={1}
-                        value={minutes}
-                        onChange={(e) => setMinutes(Number(e.target.value))}
-                        placeholder="학습 시간(분)"
-                        style={{
-                            padding: '8px 10px',
-                            borderRadius: 8,
-                            border: '1px solid #d1d5db',
-                            fontSize: 13,
-                            width: 140,
-                        }}
-                    />
-                    <input
-                        style={{
-                            flex: 1,
-                            minWidth: 180,
-                            padding: '8px 10px',
-                            borderRadius: 8,
-                            border: '1px solid #d1d5db',
-                            fontSize: 13,
-                        }}
-                        placeholder="메모(선택)"
-                        value={note}
-                        onChange={(e) => setNote(e.target.value)}
-                    />
-                    <button
-                        onClick={onAdd}
-                        disabled={saving}
-                        style={{
-                            padding: '8px 14px',
-                            borderRadius: 999,
-                            border: '1px solid #2563eb',
-                            background: '#2563eb',
-                            color: '#ffffff',
-                            fontSize: 13,
-                            fontWeight: 500,
-                            cursor: 'pointer',
-                            whiteSpace: 'nowrap',
-                        }}
-                    >
-                        {saving ? '저장 중...' : '기록 추가'}
-                    </button>
+                <div style={{ fontSize: 14, marginBottom: 4 }}>
+                    {currentExam ? (
+                        <>
+                            선택된 시험: <b>{currentExam.title}</b> ({currentExam.date})
+                        </>
+                    ) : (
+                        <>선택된 시험이 없습니다. Exams 페이지에서 시험을 선택해 주세요.</>
+                    )}
                 </div>
-
-                <div style={{ fontSize: 13, color: '#6b7280' }}>
-                    총 기록: {logsForExam.length}건 / 누적 {totalHours}시간
+                <div style={{ fontSize: 12, color: '#6b7280' }}>
+                    날짜와 학습 시간을 입력해 오늘 공부한 내용을 기록할 수 있습니다.
                 </div>
             </section>
 
             <section
                 style={{
-                    padding: 16,
                     background: '#ffffff',
                     borderRadius: 12,
                     border: '1px solid #e5e7eb',
+                    padding: 16,
                     boxShadow: '0 4px 12px rgba(15,23,42,0.04)',
                 }}
             >
-                {logsForExam
-                    .slice()
-                    .reverse()
-                    .map((l) => (
-                        <div
-                            key={l.id}
+                <h3 style={{ margin: 0, marginBottom: 8, fontSize: 16 }}>새 공부 기록 추가</h3>
+                <form
+                    onSubmit={onSubmit}
+                    style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'flex-end' }}
+                >
+                    <label style={{ fontSize: 13 }}>
+                        날짜
+                        <input
+                            type="date"
+                            value={date}
+                            onChange={(e) => setDate(e.target.value)}
                             style={{
-                                border: '1px solid #e5e7eb',
-                                borderRadius: 10,
-                                padding: 10,
-                                marginBottom: 8,
-                                background: '#f9fafb',
+                                marginTop: 4,
+                                padding: '8px 10px',
+                                borderRadius: 8,
+                                border: '1px solid #d1d5db',
+                                fontSize: 13,
                             }}
-                        >
-                            <div>
-                                <b style={{ color: '#111827' }}>{l.date}</b> — {l.minutes}분
-                            </div>
-                            {l.note ? (
-                                <div style={{ opacity: 0.85, fontSize: 13 }}>{l.note}</div>
-                            ) : null}
-                            <button
-                                onClick={() => onDelete(l.id)}
+                        />
+                    </label>
+
+                    <label style={{ fontSize: 13 }}>
+                        학습 시간(분)
+                        <input
+                            type="number"
+                            min={1}
+                            value={minutes}
+                            onChange={(e) => setMinutes(Number(e.target.value))}
+                            style={{
+                                marginTop: 4,
+                                padding: '8px 10px',
+                                borderRadius: 8,
+                                border: '1px solid #d1d5db',
+                                fontSize: 13,
+                                width: 140,
+                            }}
+                        />
+                    </label>
+
+                    <label style={{ fontSize: 13, flex: 1, minWidth: 180 }}>
+                        메모(선택)
+                        <input
+                            value={note}
+                            onChange={(e) => setNote(e.target.value)}
+                            placeholder="예: 모의고사 1회분 풀이, 오답 정리"
+                            style={{
+                                marginTop: 4,
+                                padding: '8px 10px',
+                                borderRadius: 8,
+                                border: '1px solid #d1d5db',
+                                fontSize: 13,
+                                width: '100%',
+                            }}
+                        />
+                    </label>
+
+                    <button
+                        type="submit"
+                        style={{
+                            padding: '8px 14px',
+                            borderRadius: 999,
+                            border: '1px solid #10b981',
+                            background: '#10b981',
+                            color: '#ffffff',
+                            fontSize: 13,
+                            fontWeight: 500,
+                            cursor: 'pointer',
+                        }}
+                    >
+                        기록 추가
+                    </button>
+                </form>
+            </section>
+
+            <section
+                style={{
+                    background: '#ffffff',
+                    borderRadius: 12,
+                    border: '1px solid #e5e7eb',
+                    padding: 16,
+                    boxShadow: '0 4px 12px rgba(15,23,42,0.04)',
+                }}
+            >
+                <div
+                    style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        marginBottom: 8,
+                    }}
+                >
+                    <h3 style={{ margin: 0, fontSize: 16 }}>공부 기록 목록</h3>
+                    {loading && (
+                        <span style={{ fontSize: 12, color: '#6b7280' }}>불러오는 중...</span>
+                    )}
+                </div>
+
+                {error && (
+                    <div style={{ marginBottom: 8, fontSize: 12, color: '#b91c1c' }}>
+                        {error}
+                    </div>
+                )}
+
+                {logs.length === 0 ? (
+                    <div style={{ fontSize: 13, color: '#6b7280' }}>
+                        아직 기록된 공부 로그가 없습니다. 오늘 공부한 내용을 위 폼에서 기록해 보세요.
+                    </div>
+                ) : (
+                    <div style={{ display: 'grid', gap: 6 }}>
+                        {logs.map((l) => (
+                            <div
+                                key={l.id}
                                 style={{
-                                    marginTop: 4,
-                                    padding: '6px 10px',
-                                    borderRadius: 999,
-                                    border: '1px solid #fecaca',
-                                    background: '#fee2e2',
-                                    fontSize: 12,
-                                    cursor: 'pointer',
-                                    color: '#b91c1c',
+                                    borderRadius: 10,
+                                    border: '1px solid #e5e7eb',
+                                    padding: 8,
+                                    background: '#f9fafb',
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'center',
+                                    gap: 8,
                                 }}
                             >
-                                삭제
-                            </button>
-                        </div>
-                    ))}
+                                <div>
+                                    <div
+                                        style={{
+                                            fontSize: 13,
+                                            fontWeight: 500,
+                                            color: '#111827',
+                                        }}
+                                    >
+                                        {l.date} / {l.minutes}분
+                                    </div>
+                                    {l.note && (
+                                        <div
+                                            style={{
+                                                fontSize: 12,
+                                                color: '#6b7280',
+                                                marginTop: 2,
+                                            }}
+                                        >
+                                            {l.note}
+                                        </div>
+                                    )}
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => onDelete(l)}
+                                    style={{
+                                        padding: '4px 8px',
+                                        borderRadius: 999,
+                                        border: '1px solid #ef4444',
+                                        background: '#ef4444',
+                                        color: '#ffffff',
+                                        fontSize: 11,
+                                        cursor: 'pointer',
+                                    }}
+                                >
+                                    삭제
+                                </button>
+                            </div>
+                        ))}
+                    </div>
+                )}
             </section>
         </div>
     );

@@ -1,96 +1,24 @@
-# backend/app.py
-from flask import Flask, request, jsonify
-from flask_cors import CORS
 import sqlite3
 import uuid
-from datetime import date, timedelta
+from datetime import date
+from flask import Flask, request, jsonify
+from flask_cors import CORS
 from werkzeug.security import generate_password_hash, check_password_hash
 
 DB_PATH = "study_app.db"
 
 
-# ---------- DB 유틸 ----------
-
 def get_db():
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
-    # SQLite 에서 ON DELETE CASCADE 등이 동작하려면 매 커넥션마다 설정 필요
-    conn.execute("PRAGMA foreign_keys = ON;")
     return conn
 
 
-def init_db():
-    conn = get_db()
-    cur = conn.cursor()
-
-    # users 테이블: 이메일 기반 회원 관리
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS users (
-            id TEXT PRIMARY KEY,
-            email TEXT NOT NULL UNIQUE,
-            name TEXT NOT NULL,
-            password_hash TEXT NOT NULL,
-            created_at TEXT NOT NULL      -- ISO 'YYYY-MM-DD'
-        )
-        """
-    )
-
-    # exams 테이블: id 를 TEXT(프론트와 동일) 로 사용
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS exams (
-            id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            date TEXT NOT NULL,           -- 'YYYY-MM-DD'
-            target_hours INTEGER NOT NULL,
-            tags TEXT                     -- '자료구조,OS,네트워크' 이런 식
-        )
-        """
-    )
-
-    # tasks 테이블: exam_id 로 exams.id 와 연결
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS tasks (
-            id TEXT PRIMARY KEY,
-            exam_id TEXT NOT NULL,
-            title TEXT NOT NULL,
-            est_hours REAL,
-            due TEXT,                     -- 'YYYY-MM-DD'
-            status TEXT NOT NULL,         -- 'todo' | 'doing' | 'done'
-            FOREIGN KEY(exam_id) REFERENCES exams(id) ON DELETE CASCADE
-        )
-        """
-    )
-
-    # logs 테이블: exam_id 로 exams.id 와 연결
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS logs (
-            id TEXT PRIMARY KEY,
-            exam_id TEXT NOT NULL,
-            date TEXT NOT NULL,           -- 'YYYY-MM-DD'
-            minutes INTEGER NOT NULL,
-            note TEXT,
-            FOREIGN KEY(exam_id) REFERENCES exams(id) ON DELETE CASCADE
-        )
-        """
-    )
-
-    conn.commit()
-    conn.close()
-
-
-
 def make_id() -> str:
-    """전역적으로 사용할 ID 생성기 (프론트 uuid 느낌과 맞추기 위해 TEXT)."""
     return str(uuid.uuid4())
 
 
-# ---------- Row → dict 변환기 ----------
-
-def row_to_user(row: sqlite3.Row):
+def row_to_user(row: sqlite3.Row | None):
     if row is None:
         return None
     return {
@@ -99,22 +27,20 @@ def row_to_user(row: sqlite3.Row):
         "name": row["name"],
     }
 
+
 def row_to_exam(row: sqlite3.Row):
-    if row is None:
-        return None
-    tags = row["tags"].split(",") if row["tags"] else []
+    tags = row["tags"] or ""
+    tags_list = [t for t in tags.split(",") if t.strip()]
     return {
         "id": row["id"],
         "title": row["title"],
         "date": row["date"],
         "targetHours": row["target_hours"],
-        "tags": tags,
+        "tags": tags_list,
     }
 
 
 def row_to_task(row: sqlite3.Row):
-    if row is None:
-        return None
     return {
         "id": row["id"],
         "examId": row["exam_id"],
@@ -126,8 +52,6 @@ def row_to_task(row: sqlite3.Row):
 
 
 def row_to_log(row: sqlite3.Row):
-    if row is None:
-        return None
     return {
         "id": row["id"],
         "examId": row["exam_id"],
@@ -137,25 +61,109 @@ def row_to_log(row: sqlite3.Row):
     }
 
 
-# ---------- Flask 앱 ----------
+def init_db():
+    """SQLite 테이블 생성 (user별 데이터 분리)."""
+    conn = get_db()
+    cur = conn.cursor()
+
+    # 사용자
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY,
+            email TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+
+    # 시험 (user_id 로 소유자 구분)
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS exams (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            date TEXT NOT NULL,
+            target_hours INTEGER NOT NULL,
+            tags TEXT,
+            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+        )
+        """
+    )
+
+    # 할 일 (exams 에 종속)
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tasks (
+            id TEXT PRIMARY KEY,
+            exam_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            est_hours REAL,
+            due TEXT,
+            status TEXT NOT NULL,
+            FOREIGN KEY(exam_id) REFERENCES exams(id) ON DELETE CASCADE
+        )
+        """
+    )
+
+    # 공부 로그 (exams 에 종속)
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS logs (
+            id TEXT PRIMARY KEY,
+            exam_id TEXT NOT NULL,
+            date TEXT NOT NULL,
+            minutes INTEGER NOT NULL,
+            note TEXT,
+            FOREIGN KEY(exam_id) REFERENCES exams(id) ON DELETE CASCADE
+        )
+        """
+    )
+
+    conn.commit()
+    conn.close()
+
+
+def get_current_user_id() -> str | None:
+    """
+    프론트에서 보내는 X-User-Id 헤더를 읽는다.
+    로그인하지 않았으면 None.
+    """
+    uid = (request.headers.get("X-User-Id") or "").strip()
+    return uid or None
+
 
 app = Flask(__name__)
-# Vite 기본 포트(5173) 기준 CORS 허용
 CORS(app, resources={r"/api/*": {"origins": "*"}})
 
-# 앱 시작 시 DB 초기화
 init_db()
 
 
-# ---------- 공통 헬스체크 & 커리큘럼 (기존 기능 유지) ----------
+# -------------------------------------------------------------------
+# 공통 응답 헬퍼
+# -------------------------------------------------------------------
+def unauthorized():
+    return jsonify({"ok": False, "message": "로그인이 필요합니다."}), 401
 
+
+def not_found(msg="리소스를 찾을 수 없습니다."):
+    return jsonify({"ok": False, "message": msg}), 404
+
+
+# -------------------------------------------------------------------
+# Health
+# -------------------------------------------------------------------
 @app.route("/api/health", methods=["GET"])
 def health():
     return jsonify({"ok": True, "service": "study-app-api"})
 
 
-# ---------- Auth: 회원가입 & 로그인 ----------
-
+# -------------------------------------------------------------------
+# Auth: 회원가입 / 로그인
+# -------------------------------------------------------------------
 @app.route("/api/register", methods=["POST"])
 def register():
     data = request.get_json(force=True, silent=True) or {}
@@ -177,28 +185,18 @@ def register():
     if len(password) < 6:
         return (
             jsonify(
-                {
-                    "ok": False,
-                    "message": "비밀번호는 최소 6자 이상이어야 합니다.",
-                }
+                {"ok": False, "message": "비밀번호는 최소 6자 이상이어야 합니다."}
             ),
             400,
         )
 
     conn = get_db()
     cur = conn.cursor()
-
-    # 이메일 중복 확인
     cur.execute("SELECT id FROM users WHERE email = ?;", (email,))
     if cur.fetchone() is not None:
         conn.close()
         return (
-            jsonify(
-                {
-                    "ok": False,
-                    "message": "이미 사용 중인 이메일입니다.",
-                }
-            ),
+            jsonify({"ok": False, "message": "이미 사용 중인 이메일입니다."}),
             400,
         )
 
@@ -216,16 +214,7 @@ def register():
     conn.commit()
     conn.close()
 
-    return jsonify(
-        {
-            "ok": True,
-            "user": {
-                "id": uid,
-                "email": email,
-                "name": name,
-            },
-        }
-    )
+    return jsonify({"ok": True, "user": {"id": uid, "email": email, "name": name}})
 
 
 @app.route("/api/login", methods=["POST"])
@@ -236,12 +225,7 @@ def login():
 
     if not email or not password:
         return (
-            jsonify(
-                {
-                    "ok": False,
-                    "message": "email, password 는 모두 필수입니다.",
-                }
-            ),
+            jsonify({"ok": False, "message": "email, password 는 모두 필수입니다."}),
             400,
         )
 
@@ -251,107 +235,51 @@ def login():
     row = cur.fetchone()
     conn.close()
 
-    if row is None:
+    if row is None or not check_password_hash(row["password_hash"], password):
         return (
             jsonify(
-                {
-                    "ok": False,
-                    "message": "이메일 또는 비밀번호가 올바르지 않습니다.",
-                }
-            ),
-            400,
-        )
-
-    if not check_password_hash(row["password_hash"], password):
-        return (
-            jsonify(
-                {
-                    "ok": False,
-                    "message": "이메일 또는 비밀번호가 올바르지 않습니다.",
-                }
+                {"ok": False, "message": "이메일 또는 비밀번호가 올바르지 않습니다."}
             ),
             400,
         )
 
     user = row_to_user(row)
-    # 간단하게 user.id 를 토큰처럼 돌려줌 (나중에 진짜 JWT 로 교체 가능)
-    token = row["id"]
+    token = row["id"]  # 간단하게 user.id 를 토큰처럼 사용
 
-    return jsonify(
-        {
-            "ok": True,
-            "user": user,
-            "token": token,
-        }
-    )
+    return jsonify({"ok": True, "user": user, "token": token})
 
 
-SUPPORTED_EXAMS = ["정보처리기사", "정보보안기사", "토익"]
-
-
-def generate_simple_curriculum(exam: str, days: int):
-    """아주 단순한 주차별 텍스트 커리큘럼 (기존 데모용)."""
-    weeks = max(1, days // 7)
-    plan = []
-    for i in range(1, weeks + 1):
-        plan.append(f"{i}주차: {exam} 핵심 이론 정리 및 기출풀이")
-    return plan
-
-
-@app.route("/api/curriculum", methods=["GET"])
-def curriculum():
-    exam = request.args.get("exam")
-    days = request.args.get("days", type=int, default=90)
-
-    if not exam:
-        return jsonify({"ok": False, "message": "exam 파라미터가 필요합니다."}), 400
-
-    if exam not in SUPPORTED_EXAMS:
-        return (
-            jsonify(
-                {
-                    "ok": False,
-                    "message": f"지원하지 않는 시험입니다. ({', '.join(SUPPORTED_EXAMS)})",
-                }
-            ),
-            400,
-        )
-
-    today = date.today()
-    end_date = today + timedelta(days=days)
-    weekly_plan = generate_simple_curriculum(exam, days)
-
-    return jsonify(
-        {
-            "ok": True,
-            "exam": exam,
-            "days": days,
-            "start_date": today.isoformat(),
-            "end_date": end_date.isoformat(),
-            "weekly_plan": weekly_plan,
-        }
-    )
-
-
-# ---------- Exams REST API ----------
-
+# -------------------------------------------------------------------
+# Exams (user별)
+# -------------------------------------------------------------------
 @app.route("/api/exams", methods=["GET"])
 def list_exams():
+    user_id = get_current_user_id()
+    if not user_id:
+        return unauthorized()
+
     conn = get_db()
     cur = conn.cursor()
-    cur.execute("SELECT * FROM exams ORDER BY date ASC;")
+    cur.execute(
+        "SELECT * FROM exams WHERE user_id = ? ORDER BY date ASC;", (user_id,)
+    )
     rows = cur.fetchall()
     conn.close()
+
     return jsonify([row_to_exam(r) for r in rows])
 
 
 @app.route("/api/exams", methods=["POST"])
 def create_exam():
+    user_id = get_current_user_id()
+    if not user_id:
+        return unauthorized()
+
     data = request.get_json(force=True, silent=True) or {}
-    title = data.get("title")
-    date_str = data.get("date")
+    title = (data.get("title") or "").strip()
+    date_str = (data.get("date") or "").strip()
     target_hours = data.get("targetHours")
-    tags = data.get("tags", [])
+    tags = data.get("tags") or []
 
     if not title or not date_str or target_hours is None:
         return (
@@ -364,142 +292,185 @@ def create_exam():
             400,
         )
 
+    eid = make_id()
     tags_str = ",".join(tags) if isinstance(tags, list) else str(tags)
-    eid = data.get("id") or make_id()
 
     conn = get_db()
     cur = conn.cursor()
     cur.execute(
         """
-        INSERT INTO exams (id, title, date, target_hours, tags)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO exams (id, user_id, title, date, target_hours, tags)
+        VALUES (?, ?, ?, ?, ?, ?)
         """,
-        (eid, title, date_str, int(target_hours), tags_str),
+        (eid, user_id, title, date_str, int(target_hours), tags_str),
     )
     conn.commit()
     conn.close()
 
-    return jsonify(
-        {
-            "ok": True,
-            "exam": {
-                "id": eid,
-                "title": title,
-                "date": date_str,
-                "targetHours": int(target_hours),
-                "tags": tags if isinstance(tags, list) else [],
-            },
-        }
+    return jsonify(row_to_exam({"id": eid, "title": title, "date": date_str,
+                                "target_hours": int(target_hours), "tags": tags_str}))
+
+
+def get_exam_owned(exam_id: str, user_id: str):
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT * FROM exams WHERE id = ? AND user_id = ?;", (exam_id, user_id)
     )
+    row = cur.fetchone()
+    conn.close()
+    return row
 
 
 @app.route("/api/exams/<exam_id>", methods=["GET"])
-def get_exam(exam_id):
-    conn = get_db()
-    cur = conn.cursor()
-    cur.execute("SELECT * FROM exams WHERE id = ?;", (exam_id,))
-    row = cur.fetchone()
-    conn.close()
+def get_exam_detail(exam_id: str):
+    user_id = get_current_user_id()
+    if not user_id:
+        return unauthorized()
 
+    row = get_exam_owned(exam_id, user_id)
     if row is None:
-        return jsonify({"ok": False, "message": "시험을 찾을 수 없습니다."}), 404
+        return not_found("시험을 찾을 수 없습니다.")
 
-    return jsonify({"ok": True, "exam": row_to_exam(row)})
+    return jsonify(row_to_exam(row))
 
 
 @app.route("/api/exams/<exam_id>", methods=["PUT"])
-def update_exam(exam_id):
-    data = request.get_json(force=True, silent=True) or {}
-    conn = get_db()
-    cur = conn.cursor()
-    cur.execute("SELECT * FROM exams WHERE id = ?;", (exam_id,))
-    row = cur.fetchone()
-    if row is None:
-        conn.close()
-        return jsonify({"ok": False, "message": "시험을 찾을 수 없습니다."}), 404
+def update_exam(exam_id: str):
+    user_id = get_current_user_id()
+    if not user_id:
+        return unauthorized()
 
-    title = data.get("title", row["title"])
-    date_str = data.get("date", row["date"])
-    target_hours = data.get("targetHours", row["target_hours"])
+    row = get_exam_owned(exam_id, user_id)
+    if row is None:
+        return not_found("시험을 찾을 수 없습니다.")
+
+    data = request.get_json(force=True, silent=True) or {}
+    title = (data.get("title") or row["title"]).strip()
+    date_str = (data.get("date") or row["date"]).strip()
+    target_hours = data.get("targetHours") or row["target_hours"]
     tags = data.get("tags")
     if tags is None:
         tags_str = row["tags"]
     else:
         tags_str = ",".join(tags) if isinstance(tags, list) else str(tags)
 
+    conn = get_db()
+    cur = conn.cursor()
     cur.execute(
         """
         UPDATE exams
         SET title = ?, date = ?, target_hours = ?, tags = ?
-        WHERE id = ?
+        WHERE id = ? AND user_id = ?
         """,
-        (title, date_str, int(target_hours), tags_str, exam_id),
+        (title, date_str, int(target_hours), tags_str, exam_id, user_id),
     )
     conn.commit()
     conn.close()
 
     return jsonify(
-        {
-            "ok": True,
-            "exam": {
+        row_to_exam(
+            {
                 "id": exam_id,
                 "title": title,
                 "date": date_str,
-                "targetHours": int(target_hours),
-                "tags": tags if isinstance(tags, list) else (row["tags"] or "").split(","),
-            },
-        }
+                "target_hours": int(target_hours),
+                "tags": tags_str,
+            }
+        )
     )
 
 
 @app.route("/api/exams/<exam_id>", methods=["DELETE"])
-def delete_exam(exam_id):
+def delete_exam(exam_id: str):
+    user_id = get_current_user_id()
+    if not user_id:
+        return unauthorized()
+
     conn = get_db()
     cur = conn.cursor()
-    cur.execute("DELETE FROM exams WHERE id = ?;", (exam_id,))
+    cur.execute(
+        "DELETE FROM exams WHERE id = ? AND user_id = ?;", (exam_id, user_id)
+    )
     deleted = cur.rowcount
     conn.commit()
     conn.close()
 
     if deleted == 0:
-        return jsonify({"ok": False, "message": "삭제할 시험이 없습니다."}), 404
+        return not_found("시험을 찾을 수 없습니다.")
 
-    # ON DELETE CASCADE 덕분에 관련 tasks, logs 도 함께 삭제됨
     return jsonify({"ok": True})
 
 
-# ---------- Tasks REST API ----------
-
+# -------------------------------------------------------------------
+# Tasks (시험 + user join)
+# -------------------------------------------------------------------
 @app.route("/api/tasks", methods=["GET"])
 def list_tasks():
-    exam_id = request.args.get("examId")
+    user_id = get_current_user_id()
+    if not user_id:
+        return unauthorized()
+
+    exam_id = request.args.get("examId", "").strip() or None
+
     conn = get_db()
     cur = conn.cursor()
+
     if exam_id:
-        cur.execute("SELECT * FROM tasks WHERE exam_id = ? ORDER BY due ASC;", (exam_id,))
+        cur.execute(
+            """
+            SELECT t.*
+            FROM tasks t
+            JOIN exams e ON t.exam_id = e.id
+            WHERE e.user_id = ? AND t.exam_id = ?
+            ORDER BY t.due IS NULL, t.due ASC;
+            """,
+            (user_id, exam_id),
+        )
     else:
-        cur.execute("SELECT * FROM tasks ORDER BY due ASC;")
+        cur.execute(
+            """
+            SELECT t.*
+            FROM tasks t
+            JOIN exams e ON t.exam_id = e.id
+            WHERE e.user_id = ?
+            ORDER BY t.due IS NULL, t.due ASC;
+            """,
+            (user_id,),
+        )
+
     rows = cur.fetchall()
     conn.close()
+
     return jsonify([row_to_task(r) for r in rows])
 
 
 @app.route("/api/tasks", methods=["POST"])
 def create_task():
+    user_id = get_current_user_id()
+    if not user_id:
+        return unauthorized()
+
     data = request.get_json(force=True, silent=True) or {}
-    exam_id = data.get("examId")
-    title = data.get("title")
+    exam_id = (data.get("examId") or "").strip()
+    title = (data.get("title") or "").strip()
     est_hours = data.get("estHours")
-    due = data.get("due")
-    status = data.get("status", "todo")
+    due = (data.get("due") or "").strip() or None
+    status = (data.get("status") or "todo").strip() or "todo"
 
     if not exam_id or not title:
         return (
-            jsonify({"ok": False, "message": "examId, title 은 필수입니다."}),
+            jsonify(
+                {"ok": False, "message": "examId, title 은 필수입니다."}
+            ),
             400,
         )
 
-    tid = data.get("id") or make_id()
+    # exam 이 해당 user 의 것인지 확인
+    if get_exam_owned(exam_id, user_id) is None:
+        return not_found("해당 시험을 찾을 수 없습니다.")
+
+    tid = make_id()
 
     conn = get_db()
     cur = conn.cursor()
@@ -515,47 +486,53 @@ def create_task():
 
     return jsonify(
         {
-            "ok": True,
-            "task": {
-                "id": tid,
-                "examId": exam_id,
-                "title": title,
-                "estHours": est_hours,
-                "due": due,
-                "status": status,
-            },
+            "id": tid,
+            "examId": exam_id,
+            "title": title,
+            "estHours": est_hours,
+            "due": due,
+            "status": status,
         }
     )
 
 
-@app.route("/api/tasks/<task_id>", methods=["GET"])
-def get_task(task_id):
+def get_task_owned(task_id: str, user_id: str):
     conn = get_db()
     cur = conn.cursor()
-    cur.execute("SELECT * FROM tasks WHERE id = ?;", (task_id,))
+    cur.execute(
+        """
+        SELECT t.*
+        FROM tasks t
+        JOIN exams e ON t.exam_id = e.id
+        WHERE t.id = ? AND e.user_id = ?;
+        """,
+        (task_id, user_id),
+    )
     row = cur.fetchone()
     conn.close()
-    if row is None:
-        return jsonify({"ok": False, "message": "태스크를 찾을 수 없습니다."}), 404
-    return jsonify({"ok": True, "task": row_to_task(row)})
+    return row
 
 
 @app.route("/api/tasks/<task_id>", methods=["PUT"])
-def update_task(task_id):
+def update_task(task_id: str):
+    user_id = get_current_user_id()
+    if not user_id:
+        return unauthorized()
+
+    row = get_task_owned(task_id, user_id)
+    if row is None:
+        return not_found("할 일을 찾을 수 없습니다.")
+
     data = request.get_json(force=True, silent=True) or {}
+    title = (data.get("title") or row["title"]).strip()
+    est_hours = data.get("estHours")
+    if est_hours is None:
+        est_hours = row["est_hours"]
+    due = (data.get("due") or row["due"] or "").strip() or None
+    status = (data.get("status") or row["status"]).strip()
+
     conn = get_db()
     cur = conn.cursor()
-    cur.execute("SELECT * FROM tasks WHERE id = ?;", (task_id,))
-    row = cur.fetchone()
-    if row is None:
-        conn.close()
-        return jsonify({"ok": False, "message": "태스크를 찾을 수 없습니다."}), 404
-
-    title = data.get("title", row["title"])
-    est_hours = data.get("estHours", row["est_hours"])
-    due = data.get("due", row["due"])
-    status = data.get("status", row["status"])
-
     cur.execute(
         """
         UPDATE tasks
@@ -569,65 +546,103 @@ def update_task(task_id):
 
     return jsonify(
         {
-            "ok": True,
-            "task": {
-                "id": task_id,
-                "examId": row["exam_id"],
-                "title": title,
-                "estHours": est_hours,
-                "due": due,
-                "status": status,
-            },
+            "id": task_id,
+            "examId": row["exam_id"],
+            "title": title,
+            "estHours": est_hours,
+            "due": due,
+            "status": status,
         }
     )
 
 
 @app.route("/api/tasks/<task_id>", methods=["DELETE"])
-def delete_task(task_id):
+def delete_task(task_id: str):
+    user_id = get_current_user_id()
+    if not user_id:
+        return unauthorized()
+
+    # user 소유인지 확인
+    row = get_task_owned(task_id, user_id)
+    if row is None:
+        return not_found("할 일을 찾을 수 없습니다.")
+
     conn = get_db()
     cur = conn.cursor()
     cur.execute("DELETE FROM tasks WHERE id = ?;", (task_id,))
-    deleted = cur.rowcount
     conn.commit()
     conn.close()
-
-    if deleted == 0:
-        return jsonify({"ok": False, "message": "삭제할 태스크가 없습니다."}), 404
 
     return jsonify({"ok": True})
 
 
-# ---------- Logs REST API ----------
-
+# -------------------------------------------------------------------
+# Logs (user별, exam join)
+# -------------------------------------------------------------------
 @app.route("/api/logs", methods=["GET"])
 def list_logs():
-    exam_id = request.args.get("examId")
+    user_id = get_current_user_id()
+    if not user_id:
+        return unauthorized()
+
+    exam_id = request.args.get("examId", "").strip() or None
+
     conn = get_db()
     cur = conn.cursor()
+
     if exam_id:
-        cur.execute("SELECT * FROM logs WHERE exam_id = ? ORDER BY date DESC;", (exam_id,))
+        cur.execute(
+            """
+            SELECT l.*
+            FROM logs l
+            JOIN exams e ON l.exam_id = e.id
+            WHERE e.user_id = ? AND l.exam_id = ?
+            ORDER BY l.date DESC, l.id DESC;
+            """,
+            (user_id, exam_id),
+        )
     else:
-        cur.execute("SELECT * FROM logs ORDER BY date DESC;")
+        cur.execute(
+            """
+            SELECT l.*
+            FROM logs l
+            JOIN exams e ON l.exam_id = e.id
+            WHERE e.user_id = ?
+            ORDER BY l.date DESC, l.id DESC;
+            """,
+            (user_id,),
+        )
+
     rows = cur.fetchall()
     conn.close()
+
     return jsonify([row_to_log(r) for r in rows])
 
 
 @app.route("/api/logs", methods=["POST"])
 def create_log():
-    data = request.get_json(force=True, silent=True) or {}
-    exam_id = data.get("examId")
-    date_str = data.get("date")
-    minutes = data.get("minutes")
-    note = data.get("note")
+    user_id = get_current_user_id()
+    if not user_id:
+        return unauthorized()
 
-    if not exam_id or not date_str or minutes is None:
+    data = request.get_json(force=True, silent=True) or {}
+    exam_id = (data.get("examId") or "").strip()
+    minutes = data.get("minutes")
+    date_str = (data.get("date") or "").strip() or date.today().isoformat()
+    note = (data.get("note") or "").strip() or None
+
+    if not exam_id or minutes is None:
         return (
-            jsonify({"ok": False, "message": "examId, date, minutes 는 필수입니다."}),
+            jsonify(
+                {"ok": False, "message": "examId, minutes 는 필수입니다."}
+            ),
             400,
         )
 
-    lid = data.get("id") or make_id()
+    if get_exam_owned(exam_id, user_id) is None:
+        return not_found("해당 시험을 찾을 수 없습니다.")
+
+    lid = make_id()
 
     conn = get_db()
     cur = conn.cursor()
@@ -643,85 +658,50 @@ def create_log():
 
     return jsonify(
         {
-            "ok": True,
-            "log": {
-                "id": lid,
-                "examId": exam_id,
-                "date": date_str,
-                "minutes": int(minutes),
-                "note": note,
-            },
+            "id": lid,
+            "examId": exam_id,
+            "date": date_str,
+            "minutes": int(minutes),
+            "note": note,
         }
     )
 
 
-@app.route("/api/logs/<log_id>", methods=["GET"])
-def get_log(log_id):
+def get_log_owned(log_id: str, user_id: str):
     conn = get_db()
     cur = conn.cursor()
-    cur.execute("SELECT * FROM logs WHERE id = ?;", (log_id,))
-    row = cur.fetchone()
-    conn.close()
-    if row is None:
-        return jsonify({"ok": False, "message": "로그를 찾을 수 없습니다."}), 404
-    return jsonify({"ok": True, "log": row_to_log(row)})
-
-
-@app.route("/api/logs/<log_id>", methods=["PUT"])
-def update_log(log_id):
-    data = request.get_json(force=True, silent=True) or {}
-    conn = get_db()
-    cur = conn.cursor()
-    cur.execute("SELECT * FROM logs WHERE id = ?;", (log_id,))
-    row = cur.fetchone()
-    if row is None:
-        conn.close()
-        return jsonify({"ok": False, "message": "로그를 찾을 수 없습니다."}), 404
-
-    date_str = data.get("date", row["date"])
-    minutes = data.get("minutes", row["minutes"])
-    note = data.get("note", row["note"])
-
     cur.execute(
         """
-        UPDATE logs
-        SET date = ?, minutes = ?, note = ?
-        WHERE id = ?
+        SELECT l.*
+        FROM logs l
+        JOIN exams e ON l.exam_id = e.id
+        WHERE l.id = ? AND e.user_id = ?
         """,
-        (date_str, int(minutes), note, log_id),
+        (log_id, user_id),
     )
-    conn.commit()
+    row = cur.fetchone()
     conn.close()
-
-    return jsonify(
-        {
-            "ok": True,
-            "log": {
-                "id": log_id,
-                "examId": row["exam_id"],
-                "date": date_str,
-                "minutes": int(minutes),
-                "note": note,
-            },
-        }
-    )
+    return row
 
 
 @app.route("/api/logs/<log_id>", methods=["DELETE"])
-def delete_log(log_id):
+def delete_log(log_id: str):
+    user_id = get_current_user_id()
+    if not user_id:
+        return unauthorized()
+
+    row = get_log_owned(log_id, user_id)
+    if row is None:
+        return not_found("공부 로그를 찾을 수 없습니다.")
+
     conn = get_db()
     cur = conn.cursor()
     cur.execute("DELETE FROM logs WHERE id = ?;", (log_id,))
-    deleted = cur.rowcount
     conn.commit()
     conn.close()
-
-    if deleted == 0:
-        return jsonify({"ok": False, "message": "삭제할 로그가 없습니다."}), 404
 
     return jsonify({"ok": True})
 
 
 if __name__ == "__main__":
-    # 개발용 실행
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    app.run(host="0.0.0.0", port=5000)

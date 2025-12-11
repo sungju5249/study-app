@@ -4,7 +4,7 @@ import { persist } from 'zustand/middleware';
 import type { Exam, StudyTask, SessionLog, UserPref, User } from '../types';
 import { todayStr } from '../lib/date';
 
-// 브라우저 호환을 위한 안전한 ID 생성기
+// 간단한 ID 생성기 (브라우저/노드 공통)
 const rid = () =>
     (globalThis.crypto?.randomUUID?.() ??
         `id_${Date.now()}_${Math.random().toString(36).slice(2)}`);
@@ -16,7 +16,6 @@ type State = {
     prefs: UserPref;
     currentExamId: string | null;
 
-    // 로그인 상태
     currentUser: User | null;
     authToken: string | null;
 };
@@ -39,7 +38,7 @@ type Actions = {
     removeLog: (id: string) => void;
     setLogs: (items: SessionLog[]) => void;
 
-    // Prefs & Seed
+    // Prefs & 초기 시드(현재는 사용 안 함)
     setPrefs: (p: Partial<UserPref>) => void;
     seedIfEmpty: () => void;
 
@@ -69,8 +68,6 @@ export const useAppStore = create<State & Actions>()(
             // ----- Exams -----
             addExam: (e) =>
                 set((s) => {
-                    // 서버에서 받은 exam이면 e.id 가 이미 있고,
-                    // 로컬에서 만든 exam이면 여기서 새 id 를 만든다.
                     const id = (e as Exam).id ?? rid();
                     const exam: Exam = { ...(e as any), id };
                     const nextExams = [...s.exams, exam];
@@ -83,7 +80,7 @@ export const useAppStore = create<State & Actions>()(
             updateExam: (id, patch) =>
                 set((s) => ({
                     exams: s.exams.map((x) =>
-                        x.id === id ? { ...x, ...patch } : x
+                        x.id === id ? { ...x, ...patch } : x,
                     ),
                 })),
 
@@ -118,7 +115,7 @@ export const useAppStore = create<State & Actions>()(
             updateTask: (id, patch) =>
                 set((s) => ({
                     tasks: s.tasks.map((t) =>
-                        t.id === id ? { ...t, ...patch } : t
+                        t.id === id ? { ...t, ...patch } : t,
                     ),
                 })),
 
@@ -149,23 +146,10 @@ export const useAppStore = create<State & Actions>()(
             setPrefs: (p) =>
                 set((s) => ({ prefs: { ...s.prefs, ...p } })),
 
+            // 예전에는 예시 시험을 자동으로 시드했는데,
+            // 이제는 서버/로그인 기반 데이터이므로 아무 것도 하지 않도록 비워둔다.
             seedIfEmpty: () => {
-                const s = get();
-                if (s.exams.length === 0) {
-                    const id = rid();
-                    set({
-                        exams: [
-                            {
-                                id,
-                                title: '정보처리기사 1차',
-                                date: '2025-12-07',
-                                targetHours: 100,
-                                tags: ['필기'],
-                            },
-                        ],
-                        currentExamId: id,
-                    });
-                }
+                // no-op
             },
 
             // ----- Exam selection -----
@@ -174,11 +158,33 @@ export const useAppStore = create<State & Actions>()(
 
             // ----- Auth -----
             setAuth: (user, token) =>
-                set(() => ({
-                    currentUser: user,
-                    authToken: token,
-                })),
+                set((s) => {
+                    // 로그아웃: 데이터 싹 비우기
+                    if (!user || !token) {
+                        return {
+                            exams: [],
+                            tasks: [],
+                            logs: [],
+                            prefs: s.prefs,
+                            currentExamId: null,
+                            currentUser: null,
+                            authToken: null,
+                        };
+                    }
+
+                    // 로그인: user/token 세팅 (데이터는 각 페이지에서 API로 다시 로드)
+                    return {
+                        ...s,
+                        currentUser: user,
+                        authToken: token,
+                        // 혹시 이전에 다른 유저 데이터가 남아있을 수도 있으니 한번 비워준다.
+                        exams: [],
+                        tasks: [],
+                        logs: [],
+                        currentExamId: null,
+                    };
+                }),
         }),
-        { name: 'study-app-v1' }
-    )
+        { name: 'study-app-v1' },
+    ),
 );

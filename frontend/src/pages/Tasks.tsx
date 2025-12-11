@@ -1,289 +1,241 @@
 // src/pages/Tasks.tsx
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAppStore } from '../store';
+import type { StudyTask, Exam } from '../types';
 import {
     apiFetchTasks,
-    apiCreateTask,
     apiUpdateTask,
     apiDeleteTask,
 } from '../lib/api';
 
-type TaskStatus = 'todo' | 'doing' | 'done';
-
 export default function TasksPage() {
-    const {
-        exams,
-        currentExamId,
-        tasks,
-        setTasks,
-        updateTask,
-        removeTask,
-    } = useAppStore();
+    const currentUser = useAppStore((s) => s.currentUser);
 
-    const examId = currentExamId ?? exams[0]?.id;
+    const exams = useAppStore((s) => s.exams);
+    const currentExamId = useAppStore((s) => s.currentExamId);
+    const tasks = useAppStore((s) => s.tasks);
+    const setTasks = useAppStore((s) => s.setTasks);
+    const updateTaskStore = useAppStore((s) => s.updateTask);
+    const removeTaskStore = useAppStore((s) => s.removeTask);
 
-    const [title, setTitle] = useState('');
-    const [estHours, setEstHours] = useState(1);
-    const [due, setDue] = useState('');
     const [loading, setLoading] = useState(false);
-    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState<string | null>(null);
 
+    const currentExam: Exam | undefined = exams.find((e) => e.id === currentExamId);
+
+    // 로그인 + 선택된 시험 기준으로 Tasks 로딩
     useEffect(() => {
-        const run = async () => {
-            setLoading(true);
-            try {
-                const serverTasks = await apiFetchTasks();
-                setTasks(serverTasks);
-            } catch (err) {
+        if (!currentUser) return;
+        setLoading(true);
+        setError(null);
+        apiFetchTasks(
+            currentExamId ? { examId: currentExamId } : undefined,
+        )
+            .then((items: StudyTask[]) => {
+                setTasks(items);
+            })
+            .catch((err: any) => {
                 console.error(err);
-            } finally {
-                setLoading(false);
-            }
+                setError(err?.message ?? 'Tasks를 불러오는 중 오류가 발생했습니다.');
+            })
+            .finally(() => setLoading(false));
+    }, [currentUser, currentExamId, setTasks]);
+
+    if (!currentUser) {
+        return (
+            <div style={{ padding: 16 }}>
+                <h2>Tasks</h2>
+                <p style={{ fontSize: 14, color: '#6b7280' }}>
+                    할 일 관리 기능은 로그인 후에 사용할 수 있습니다.
+                    상단 메뉴에서 <b>Login</b> 페이지로 이동해 먼저 로그인해 주세요.
+                </p>
+            </div>
+        );
+    }
+
+    const onToggleStatus = async (task: StudyTask) => {
+        const cycle: Record<StudyTask['status'], StudyTask['status']> = {
+            todo: 'doing',
+            doing: 'done',
+            done: 'todo',
         };
-        run();
-    }, [setTasks]);
-
-    const tasksForExam = useMemo(
-        () => (examId ? tasks.filter((x) => x.examId === examId) : tasks),
-        [tasks, examId]
-    );
-
-    const onAdd = async () => {
-        if (!examId) {
-            alert('먼저 시험을 선택하세요.');
-            return;
-        }
-        if (!title.trim()) {
-            alert('제목을 입력하세요.');
-            return;
-        }
-
-        setSaving(true);
+        const next = cycle[task.status];
         try {
-            const created = await apiCreateTask({
-                examId,
-                title,
-                estHours,
-                due: due || undefined,
-                status: 'todo',
-            });
-            setTasks([...tasks, created]);
-            setTitle('');
-            setEstHours(1);
-            setDue('');
-        } catch (err) {
+            const updated: StudyTask = await apiUpdateTask(task.id, { status: next });
+            updateTaskStore(task.id, updated);
+        } catch (err: any) {
             console.error(err);
-            alert('생성 실패');
-        } finally {
-            setSaving(false);
+            alert(err?.message ?? '상태를 변경하는 중 오류가 발생했습니다.');
         }
     };
 
-    const onStatusChange = async (taskId: string, status: TaskStatus) => {
+    const onDelete = async (task: StudyTask) => {
+        if (!window.confirm('이 할 일을 삭제하시겠습니까?')) return;
         try {
-            await apiUpdateTask(taskId, { status });
-            updateTask(taskId, { status });
-        } catch (err) {
+            await apiDeleteTask(task.id);
+            removeTaskStore(task.id);
+        } catch (err: any) {
             console.error(err);
-            alert('상태 변경 실패');
+            alert(err?.message ?? '할 일을 삭제하는 중 오류가 발생했습니다.');
         }
     };
 
-    const onDelete = async (taskId: string) => {
-        try {
-            await apiDeleteTask(taskId);
-            removeTask(taskId);
-        } catch (err) {
-            console.error(err);
-            alert('삭제 실패');
-        }
+    const grouped: Record<string, StudyTask[]> = {
+        todo: [],
+        doing: [],
+        done: [],
     };
-
-    if (!examId) {
-        return <div>먼저 시험을 추가하거나 선택하세요.</div>;
+    for (const t of tasks) {
+        grouped[t.status].push(t);
     }
 
     return (
         <div style={{ display: 'grid', gap: 16 }}>
             <h2>Tasks</h2>
 
-            {loading && (
-                <div style={{ fontSize: 13, color: '#6b7280' }}>
-                    서버에서 할 일을 불러오는 중입니다...
-                </div>
-            )}
-
-            {/* Task 추가 */}
             <section
                 style={{
                     background: '#ffffff',
-                    padding: 16,
                     borderRadius: 12,
                     border: '1px solid #e5e7eb',
+                    padding: 16,
                     boxShadow: '0 4px 12px rgba(15,23,42,0.04)',
-                    display: 'grid',
-                    gap: 8,
                 }}
             >
-                <h3 style={{ margin: 0, fontSize: 16 }}>학습 계획 추가</h3>
-                <input
-                    style={{
-                        width: '100%',
-                        padding: '8px 10px',
-                        borderRadius: 8,
-                        border: '1px solid #d1d5db',
-                        fontSize: 13,
-                    }}
-                    placeholder="예: 알고리즘 기출 3회독"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                />
-
-                <label style={{ fontSize: 13 }}>
-                    예상 소요 시간(시간)
-                    <input
-                        type="number"
-                        min={1}
-                        value={estHours}
-                        onChange={(e) => setEstHours(Number(e.target.value))}
-                        style={{
-                            marginTop: 4,
-                            padding: '8px 10px',
-                            borderRadius: 8,
-                            border: '1px solid #d1d5db',
-                            fontSize: 13,
-                        }}
-                    />
-                </label>
-
-                <label style={{ fontSize: 13 }}>
-                    마감일 (선택)
-                    <input
-                        type="date"
-                        value={due}
-                        onChange={(e) => setDue(e.target.value)}
-                        style={{
-                            marginTop: 4,
-                            padding: '8px 10px',
-                            borderRadius: 8,
-                            border: '1px solid #d1d5db',
-                            fontSize: 13,
-                        }}
-                    />
-                </label>
-
-                <button
-                    onClick={onAdd}
-                    disabled={saving}
-                    style={{
-                        marginTop: 4,
-                        padding: '8px 14px',
-                        borderRadius: 999,
-                        border: '1px solid #2563eb',
-                        background: '#2563eb',
-                        color: '#ffffff',
-                        fontSize: 13,
-                        fontWeight: 500,
-                        cursor: 'pointer',
-                    }}
-                >
-                    {saving ? '저장 중...' : '추가'}
-                </button>
+                <div style={{ fontSize: 14, marginBottom: 4 }}>
+                    {currentExam ? (
+                        <>
+                            선택된 시험: <b>{currentExam.title}</b> ({currentExam.date})
+                        </>
+                    ) : (
+                        <>선택된 시험이 없습니다. Exams 페이지에서 시험을 선택해 주세요.</>
+                    )}
+                </div>
+                <div style={{ fontSize: 12, color: '#6b7280' }}>
+                    Plan 페이지에서 생성한 학습 계획이 여기 Tasks로 저장됩니다.
+                    할 일을 클릭하면 상태(todo → doing → done)를 순환시킬 수 있습니다.
+                </div>
             </section>
 
-            {/* Task 목록 */}
             <section
                 style={{
-                    padding: 16,
                     background: '#ffffff',
                     borderRadius: 12,
                     border: '1px solid #e5e7eb',
+                    padding: 16,
                     boxShadow: '0 4px 12px rgba(15,23,42,0.04)',
                 }}
             >
-                <h3 style={{ margin: 0, fontSize: 16 }}>할 일 목록</h3>
+                <div
+                    style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        marginBottom: 8,
+                    }}
+                >
+                    <h3 style={{ margin: 0, fontSize: 16 }}>할 일 목록</h3>
+                    {loading && (
+                        <span style={{ fontSize: 12, color: '#6b7280' }}>불러오는 중...</span>
+                    )}
+                </div>
 
-                {tasksForExam.length === 0 && (
-                    <div style={{ marginTop: 8, fontSize: 13, color: '#6b7280' }}>
-                        등록된 계획이 없습니다.
+                {error && (
+                    <div style={{ marginBottom: 8, fontSize: 12, color: '#b91c1c' }}>
+                        {error}
                     </div>
                 )}
 
-                {tasksForExam.map((t) => (
+                {tasks.length === 0 ? (
+                    <div style={{ fontSize: 13, color: '#6b7280' }}>
+                        아직 등록된 할 일이 없습니다. Plan 페이지에서 학습 계획을 생성하고{' '}
+                        <b>Tasks에 반영</b>을 눌러 보세요.
+                    </div>
+                ) : (
                     <div
-                        key={t.id}
                         style={{
-                            padding: 10,
-                            marginTop: 8,
-                            border: '1px solid #e5e7eb',
-                            borderRadius: 10,
-                            background: '#f9fafb',
+                            display: 'grid',
+                            gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                            gap: 12,
                         }}
                     >
-                        <b style={{ color: '#111827' }}>{t.title}</b>
-                        <br />
-                        <span style={{ fontSize: 12, color: '#6b7280' }}>
-                            예상 {t.estHours ?? 1}시간 · 마감일 {t.due || '-'} · 상태{' '}
-                            {t.status ?? 'todo'}
-                        </span>
-
-                        <div style={{ marginTop: 6, display: 'flex', gap: 6 }}>
-                            <button
-                                onClick={() => onStatusChange(t.id, 'todo')}
-                                style={{
-                                    padding: '6px 10px',
-                                    borderRadius: 999,
-                                    border: '1px solid #e5e7eb',
-                                    background: '#ffffff',
-                                    fontSize: 12,
-                                    cursor: 'pointer',
-                                }}
-                            >
-                                대기
-                            </button>
-                            <button
-                                onClick={() => onStatusChange(t.id, 'doing')}
-                                style={{
-                                    padding: '6px 10px',
-                                    borderRadius: 999,
-                                    border: '1px solid #e5e7eb',
-                                    background: '#e0f2fe',
-                                    fontSize: 12,
-                                    cursor: 'pointer',
-                                }}
-                            >
-                                진행중
-                            </button>
-                            <button
-                                onClick={() => onStatusChange(t.id, 'done')}
-                                style={{
-                                    padding: '6px 10px',
-                                    borderRadius: 999,
-                                    border: '1px solid #bbf7d0',
-                                    background: '#dcfce7',
-                                    fontSize: 12,
-                                    cursor: 'pointer',
-                                }}
-                            >
-                                완료
-                            </button>
-                            <button
-                                onClick={() => onDelete(t.id)}
-                                style={{
-                                    padding: '6px 10px',
-                                    borderRadius: 999,
-                                    border: '1px solid #fecaca',
-                                    background: '#fee2e2',
-                                    fontSize: 12,
-                                    cursor: 'pointer',
-                                    color: '#b91c1c',
-                                }}
-                            >
-                                삭제
-                            </button>
-                        </div>
+                        {(['todo', 'doing', 'done'] as const).map((status) => (
+                            <div key={status}>
+                                <div
+                                    style={{
+                                        fontSize: 13,
+                                        fontWeight: 600,
+                                        marginBottom: 4,
+                                    }}
+                                >
+                                    {status === 'todo'
+                                        ? '할 일'
+                                        : status === 'doing'
+                                        ? '진행 중'
+                                        : '완료'}
+                                </div>
+                                <div style={{ display: 'grid', gap: 6 }}>
+                                    {grouped[status].map((t) => (
+                                        <div
+                                            key={t.id}
+                                            style={{
+                                                borderRadius: 10,
+                                                border: '1px solid #e5e7eb',
+                                                padding: 8,
+                                                background: '#f9fafb',
+                                                display: 'flex',
+                                                justifyContent: 'space-between',
+                                                alignItems: 'center',
+                                                gap: 8,
+                                                cursor: 'pointer',
+                                            }}
+                                            onClick={() => onToggleStatus(t)}
+                                        >
+                                            <div>
+                                                <div
+                                                    style={{
+                                                        fontWeight: 500,
+                                                        fontSize: 13,
+                                                        color: '#111827',
+                                                    }}
+                                                >
+                                                    {t.title}
+                                                </div>
+                                                <div
+                                                    style={{
+                                                        fontSize: 12,
+                                                        color: '#6b7280',
+                                                        marginTop: 2,
+                                                    }}
+                                                >
+                                                    마감일: {t.due || '-'} / 예상 {t.estHours}시간
+                                                </div>
+                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={(ev) => {
+                                                    ev.stopPropagation();
+                                                    onDelete(t);
+                                                }}
+                                                style={{
+                                                    padding: '4px 8px',
+                                                    borderRadius: 999,
+                                                    border: '1px solid #ef4444',
+                                                    background: '#ef4444',
+                                                    color: '#ffffff',
+                                                    fontSize: 11,
+                                                    cursor: 'pointer',
+                                                }}
+                                            >
+                                                삭제
+                                            </button>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        ))}
                     </div>
-                ))}
+                )}
             </section>
         </div>
     );
