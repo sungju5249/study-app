@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <title>API 테스트</title>
+</head>
+<body style="background:#111; color:#eee; font-family:sans-serif;">
+  <h1>백엔드 API 테스트</h1>
+
+  <section style="margin-bottom:20px;">
+    <h2>1. 서버 상태 확인 (/api/health)</h2>
+    <button onclick="checkHealth()">헬스 체크</button>
+    <pre id="healthResult" style="background:#222; padding:8px;"></pre>
+  </section>
+
+  <section style="margin-bottom:20px;">
+    <h2>2. 시험 생성 (POST /api/exams)</h2>
+    <div>
+      <label>시험명: <input id="examTitle" value="정보처리기사 1차" /></label><br />
+      <label>시험일: <input id="examDate" value="2025-12-07" /></label><br />
+      <label>목표 시간: <input id="examHours" type="number" value="100" /></label>
+    </div>
+    <button onclick="createExam()">시험 생성 요청 보내기</button>
+    <pre id="createExamResult" style="background:#222; padding:8px;"></pre>
+  </section>
+
+  <section>
+    <h2>3. 시험 목록 조회 (GET /api/exams)</h2>
+    <button onclick="listExams()">시험 목록 가져오기</button>
+    <pre id="listExamResult" style="background:#222; padding:8px;"></pre>
+  </section>
+
+  <script>
+    const API_BASE = "http://localhost:5000";
+
+    async function checkHealth() {
+      const res = await fetch(API_BASE + "/api/health");
+      const data = await res.json();
+      document.getElementById("healthResult").textContent =
+        JSON.stringify(data, null, 2);
+    }
+
+    async function createExam() {
+      const title = document.getElementById("examTitle").value;
+      const date = document.getElementById("examDate").value;
+      const hours = Number(document.getElementById("examHours").value);
+
+      const res = await fetch(API_BASE + "/api/exams", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title,
+          date,
+          targetHours: hours,
+          tags: ["필기"],
+        }),
+      });
+      const data = await res.json();
+      document.getElementById("createExamResult").textContent =
+        JSON.stringify(data, null, 2);
+    }
+
+    async function listExams() {
+      const res = await fetch(API_BASE + "/api/exams");
+      const data = await res.json();
+      document.getElementById("listExamResult").textContent =
+        JSON.stringify(data, null, 2);
+    }
+  </script>
+</body>
+</html>
